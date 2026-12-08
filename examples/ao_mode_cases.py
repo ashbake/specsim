@@ -67,7 +67,7 @@ if __name__ == '__main__':
 
 	snrs = []
 	for case in AO_CASES:
-		obs = sim.set_ao(**case).snr()
+		obs = sim.set_ao(**case).observe()
 		snrs.append([obs.snr_res_element, obs.snr_max_orders, obs.snr_mean_orders])
 		print('%-12s %s=%-5s -> HO WFE %3s nm, tt %4s mas, median SNR/res element %s'
 		      % (case['mode'], case['mag_band'], case['mag'], round(sim.ao_system.ho_wfe),

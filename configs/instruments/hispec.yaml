@@ -39,7 +39,7 @@ spectrograph:
   pix_vert: 4
   pl_on: 0
   extraction_frac: 0.925
-  readnoise: 7
+  readnoise: 12
   darknoise: 0.01
   saturation: 90000
   rv_floor: 0.5

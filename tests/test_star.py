@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from specsim.functions import integrate
-from specsim.star import Star, StarParams, load_phoenix, load_sonora
+from specsim.star import Star, StarParams, extinction, load_phoenix, load_sonora
 
 from conftest import PHOENIX_DIR, SONORA_DIR
 
@@ -179,6 +179,55 @@ def test_vsini_broadening_conserves_band_integrated_flux(make_bandpass):
     flux_broadened = integrate(x, s_broadened * filt_interp(x))
 
     assert flux_broadened == pytest.approx(flux_unbroadened, rel=0.02)
+
+
+# ---------------------------------------------------------------------------
+# Interstellar extinction (StarParams.Av, [stel] extinction in a config).
+# ---------------------------------------------------------------------------
+
+def test_extinction_matches_ccm89_reference_values():
+    wave = np.array([550.0, 1250.0, 1650.0, 2200.0])  # V, J, H, K
+    a_lambda = -2.5 * np.log10(extinction(wave, np.ones(4), 1.0))
+    # CCM89 with Rv=3.1: A(V)/A_V = 1 by construction, and the standard
+    # near-IR ratios ~0.28/0.18/0.11 for J/H/K
+    assert a_lambda[0] == pytest.approx(1.0, abs=0.01)
+    assert a_lambda[1:] == pytest.approx([0.28, 0.18, 0.11], abs=0.02)
+    assert np.all(np.diff(a_lambda) < 0)  # monotonically greyer to the red
+
+
+def test_extinction_is_a_noop_at_av_zero():
+    wave = np.linspace(900, 2500, 50)
+    flux = np.linspace(1, 2, 50)
+    assert extinction(wave, flux, 0) is flux
+
+
+def test_av_reddens_the_star_without_changing_its_magnitude_in_its_own_band(make_bandpass):
+    """
+    Extinction is applied to the raw model spectrum before the magnitude
+    scaling, so params.mag stays the observed magnitude in the band it is
+    quoted in, and Av shows up as a colour instead.
+    """
+    filt_j, filt_k = make_bandpass("J"), make_bandpass("K")
+    x = np.arange(filt_j.xraw.min() - 50, filt_k.xraw.max() + 50, 0.01)
+    folders = dict(phoenix_folder=PHOENIX_DIR, sonora_folder=SONORA_DIR)
+
+    clear = Star(teff=5800, mag=10.0, Av=0, **folders).load(x, filt_j)
+    reddened = Star(teff=5800, mag=10.0, Av=2.0, **folders).load(x, filt_j)
+
+    assert reddened.magnitude_in_band(filt_j) == pytest.approx(10.0, abs=1e-6)
+    # J - K reddens: A_J - A_K ~ 0.17 mag per mag of A_V, so ~0.34 mag at Av=2
+    reddening = ((clear.magnitude_in_band(filt_j) - clear.magnitude_in_band(filt_k))
+                 - (reddened.magnitude_in_band(filt_j) - reddened.magnitude_in_band(filt_k)))
+    assert reddening == pytest.approx(-0.34, abs=0.05)
+
+
+def test_av_zero_leaves_the_spectrum_untouched(make_bandpass):
+    bp = make_bandpass("H")
+    x = np.arange(bp.xraw.min() - 20, bp.xraw.max() + 20, 0.01)
+    folders = dict(phoenix_folder=PHOENIX_DIR, sonora_folder=SONORA_DIR)
+
+    assert np.array_equal(Star(teff=5800, mag=10, **folders).load(x, bp).s,
+                          Star(teff=5800, mag=10, Av=0, **folders).load(x, bp).s)
 
 
 def test_missing_model_folder_names_the_parameter(make_bandpass):

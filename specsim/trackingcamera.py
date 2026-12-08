@@ -482,6 +482,7 @@ class TrackingCamera:
 
         # get background spec (takes thermal emission from warm cryostat window)
         # units of ph/nm/s for spectrum and ph/s for inst_bg_ph
+        # TODO replace this with just a number provided in the config file for the thermal background
         self.inst_bg_spec, self.inst_bg_ph = get_inst_bg_tracking(x, self.pixel_pitch, self.npix, blocking_filter_file=self.blocking_filter_file)
 
         return self
@@ -570,8 +571,8 @@ class TrackingCamera:
             Defaults to this camera's configured field_r.
 
         The camera (for the um->pixel conversion) and the aberrations file are
-        read off self. To plot spot RMS vs field, use
-        plot.plot_tracking_cam_spot_rms().
+        read off self. To plot spot RMS vs field, see
+        plot_tracking_cam_spot_rms() in references/plot_references.py.
 
         returns:
         -------

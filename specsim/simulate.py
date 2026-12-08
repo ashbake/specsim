@@ -5,7 +5,7 @@
 #
 # Replaces the fill_data(so)-then-plot(so) pattern: the user builds a
 # Simulate from typed domain objects (StarParams, Spectrograph, Atmosphere,
-# AOSystem, ...) and calls .snr()/.rv_precision()/.ccf_snr()/
+# AOSystem, ...) and calls .observe()/.rv_precision()/.ccf_snr()/
 # .exposure_time_for_snr() to get results, with no `so` anywhere. See
 # simulate_from_config() (specsim/config.py) for building one from the
 # existing flat .cfg files. Telescope area/diameter live on Spectrograph
@@ -20,6 +20,7 @@ from specsim.analyze import Analyze
 from specsim.atmosphere import Atmosphere
 from specsim.bandpass import Bandpass, YJHK
 from specsim.aosystem import AOSystem
+from specsim.plot import SimulatePlotsMixin
 from specsim.spectrograph import Spectrograph
 from specsim.trackingcamera import TrackingCamera
 from specsim.star import Star, StarParams
@@ -43,20 +44,23 @@ def _given(**kwargs):
     return {name: value for name, value in kwargs.items() if value is not UNSET}
 
 
-class Simulate:
+class Simulate(SimulatePlotsMixin):
     """
     Builds the scene (Bandpass, Star(s), Atmosphere, AOSystem, Spectrograph)
     from user inputs, then exposes SNR/RV-precision/CCF-SNR/exposure-time
     calculations as methods. An Observation is built lazily on first use
     and cached; call one of the set_* methods to change an input and
     invalidate only the cached objects that actually depend on it.
-    """
 
+    The plot_*() methods come from SimulatePlotsMixin (specsim/plotting.py):
+    they are the plot.py figures with the scene filled in, so only the options
+    have to be passed.
+    """
     def __init__(self, *, star: StarParams, spectrograph: Spectrograph, atmosphere: Atmosphere,
                  ao_system: AOSystem,
                  filt_band: str = 'H', filt_family: Optional[str] = None,
                  filter_path: str, zp_file: str,
-                 texp: float = 900, texp_frame_set='default', nsamp: int = 1, zenith_angle: float = 45,
+                 texp: float = 900, texp_frame_set='default', zenith_angle: float = 45,
                  companion: Optional[StarParams] = None, pl_sep: float = 0,
                  tracking_camera: Optional[TrackingCamera] = None):
         self.spectrograph = spectrograph
@@ -66,7 +70,6 @@ class Simulate:
         self.zp_file = zp_file
         self.texp = texp
         self.texp_frame_set = texp_frame_set
-        self.nsamp = nsamp
         self.zenith_angle = zenith_angle
         self.pl_sep = pl_sep
         self.tracking_camera_config = tracking_camera
@@ -97,24 +100,29 @@ class Simulate:
         "Filter family behind filt_band (e.g. '2mass' for H). Derived from the band unless one was set explicitly."
         return self.filt.family
 
-    def _get_observation(self) -> Spectrograph:
-        "Run the exposure on the spectrograph if it hasn't been run since the last input change, and return it."
+    def observe(self) -> Spectrograph:
+        """
+        Return the observed Spectrograph -- per-pixel, per-resolution-element
+        and per-order SNR on .snr/.snr_res_element/.snr_max_orders, the
+        spectrum on .v/.s, the noise budget on .noise/.sky_bg_ph/.inst_bg_ph.
+
+        Despite the name this only does work once: the exposure is cached, and
+        calling observe() again is free until a set_*() method changes an
+        input and invalidates it. So it is cheap to call at the top of
+        anything that needs observed data.
+        """
         if not self._observed:
             self.spectrograph.observe(
                 self.x, self.star, self.atmosphere, self.ao_system,
-                texp=self.texp, texp_frame_set=self.texp_frame_set, nsamp=self.nsamp,
+                texp=self.texp, texp_frame_set=self.texp_frame_set,
                 zenith_angle=self.zenith_angle, companion=self.companion, pl_sep=self.pl_sep)
             self._observed = True
         return self.spectrograph
 
-    def snr(self) -> Spectrograph:
-        "Return the observed Spectrograph (per-pixel/per-resolution-element/per-order SNR on .snr/.snr_res_element/.snr_max_orders), computing the exposure on first call."
-        return self._get_observation()
-
     @property
     def analysis(self) -> Analyze:
         "Analyze bound to the observed spectrograph and the rest of the scene. Rebuilt on each access (it only stores references); the exposure itself is only re-run when an input changes."
-        return Analyze(self._get_observation(), self.atmosphere, self.star)
+        return Analyze(self.observe(), self.atmosphere, self.star)
 
     def rv_precision(self, telluric_cutoff: float = 0.01, velocity_cutoff: float = 30):
         "Achievable RV precision (analyze.RVPrecisionResult) for the current scene."
@@ -136,7 +144,15 @@ class Simulate:
                                                         kernel_size=kernel_size, norm_cutoff=norm_cutoff)
 
     def tracking(self) -> TrackingCamera:
-        "Return the TrackingCamera observation, computing it on first call. Raises if no tracking_camera was configured."
+        """
+        Return the observed TrackingCamera -- .snr and .centroid_err, plus the
+        band-integrated .signal_spec/.sky_bg_spec/.inst_bg_spec behind them.
+
+        This is the guide detector's counterpart to observe(): it runs
+        TrackingCamera.load().observe() on first call and caches the result,
+        the same way observe() does for the science detector. Raises if no
+        tracking_camera was configured.
+        """
         if self.tracking_camera_config is None:
             raise ValueError("no tracking_camera was passed to Simulate()")
         if self.tracking_camera is None:
@@ -153,7 +169,7 @@ class Simulate:
     # instead of once per parameter.
 
     def _invalidate(self):
-        "Mark the cached exposure and tracking observation stale, so the next snr()/tracking() recomputes them."
+        "Mark the cached exposure and tracking observation stale, so the next observe()/tracking() recomputes them."
         self._observed = False
         self.tracking_camera = None
 
@@ -164,7 +180,7 @@ class Simulate:
         self.spectrograph.load(self.x, self.ao_system, pl_sep=self.pl_sep)
         self._invalidate()
 
-    def set_star(self, *, mag=UNSET, teff=UNSET, vsini=UNSET, rv=UNSET, logg=UNSET,
+    def set_star(self, *, mag=UNSET, teff=UNSET, vsini=UNSET, rv=UNSET, logg=UNSET, Av=UNSET,
                  phoenix_folder=UNSET, sonora_folder=UNSET,
                  band=UNSET, family=UNSET) -> "Simulate":
         """
@@ -181,6 +197,11 @@ class Simulate:
         vsini - float [km/s], rotational broadening
         rv - float [km/s], Doppler shift (e.g. to move lines off tellurics)
         logg - float, surface gravity; PHOENIX models only
+        Av - float [mag], interstellar extinction reddening the model
+            spectrum (CCM89, Rv=3.1). It is applied before the magnitude
+            scaling, so `mag` stays the observed magnitude in `band` and
+            raising Av reddens the star rather than dimming it there.
+            [stel] extinction in the config sets this.
         phoenix_folder, sonora_folder - str, where to read model grids
             from, if not the folders the config pointed at
         band - str, the photometric band `mag` is quoted in (e.g. 'K').
@@ -208,7 +229,7 @@ class Simulate:
 
         output
         ------
-        self, so calls can be chained: sim.set_star(mag=12).snr()
+        self, so calls can be chained: sim.set_star(mag=12).observe()
         """
         if band is not UNSET or family is not UNSET:
             new_band = self.filt.band if band is UNSET else band
@@ -226,9 +247,14 @@ class Simulate:
 
         # Star.load(), not Star.rescaled() -- rescaled() skips setting .v/.s, which the exposure needs.
         # Unconditional and after the filter rebuild, so changing band and star params together is one reload.
-        updates = _given(mag=mag, teff=teff, vsini=vsini, rv=rv, logg=logg,
+        updates = _given(mag=mag, teff=teff, vsini=vsini, rv=rv, logg=logg, Av=Av,
                           phoenix_folder=phoenix_folder, sonora_folder=sonora_folder)
         self.star = Star(replace(self.star.params, **updates)).load(self.x, self.filt)
+        if Av is not UNSET and self.companion is not None:
+            # extinction is a property of the sightline, not of the star, so the
+            # companion behind the same dust is reddened with it -- as [stel]
+            # extinction does for both at config time
+            self.companion = Star(replace(self.companion.params, Av=Av)).load(self.x, self.filt)
         self._reselect_ao()
         return self
 
@@ -249,7 +275,7 @@ class Simulate:
         mag - float, guide-star magnitude, or 'default' to inherit the
             science star's
         mag_band - str, the band `mag` is quoted in (e.g. 'R'), or
-            'default' to treat it as the science star's [filt] band.
+            'default' to treat it as the science star's [stel] band.
             specsim colour-converts from here into whatever band the
             chosen mode's WFE table is indexed by.
         teff - float [K], assumed guide-star temperature, or 'default' to
@@ -265,7 +291,7 @@ class Simulate:
 
         output
         ------
-        self, so calls can be chained: sim.set_ao(mode='NGS').snr()
+        self, so calls can be chained: sim.set_ao(mode='NGS').observe()
         """
         for name, value in _given(mode=mode, mag=mag, mag_band=mag_band, teff=teff,
                                    ho_wfe_set=ho_wfe, tt_dynamic_set=tt_dynamic).items():
@@ -291,7 +317,7 @@ class Simulate:
 
         output
         ------
-        self, so calls can be chained: sim.set_atmosphere(pwv=3).snr()
+        self, so calls can be chained: sim.set_atmosphere(pwv=3).observe()
         """
         conditions = _given(pwv=pwv, seeing_set=seeing_set)
         for name, value in conditions.items():
@@ -306,7 +332,7 @@ class Simulate:
             self._invalidate()  # pwv only reaches the exposure, not the AO
         return self
 
-    def set_obs(self, *, texp=UNSET, texp_frame_set=UNSET, nsamp=UNSET) -> "Simulate":
+    def set_obs(self, *, texp=UNSET, texp_frame_set=UNSET) -> "Simulate":
         """
         Change the exposure. Cheapest setter: it only marks the cached
         exposure stale, with no star/AO/coupling recompute, and leaves the
@@ -317,13 +343,16 @@ class Simulate:
         texp - float [s], total integration time
         texp_frame_set - float [s] per frame, or 'default' to let the
             spectrograph pick a frame time that avoids saturation
-        nsamp - int, samples up the ramp
+
+        Samples up the ramp are not an input: they follow from the frame
+        time (texp_frame/3s, capped at 64) and are reported on
+        observe().nsamp.
 
         output
         ------
-        self, so calls can be chained: sim.set_obs(texp=1800).snr()
+        self, so calls can be chained: sim.set_obs(texp=1800).observe()
         """
-        for name, value in _given(texp=texp, texp_frame_set=texp_frame_set, nsamp=nsamp).items():
+        for name, value in _given(texp=texp, texp_frame_set=texp_frame_set).items():
             setattr(self, name, value)
         self._observed = False
         return self

@@ -59,8 +59,11 @@ def load_config(configfile):
     ------
     config : dict
         keys of the form '<section>.<option>', values as stripped strings
+
+    A trailing '#'/';' comment on an option line is stripped, so
+    'band=H  # options: y, J, H, K' gives 'H' rather than the whole line.
     """
-    cp = configparser.ConfigParser()
+    cp = configparser.ConfigParser(inline_comment_prefixes=('#', ';'))
     cp.read(configfile)
     config = {}
     for sec in cp.sections():
@@ -126,8 +129,10 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     Build a Simulate from a user-facing .cfg file plus an instrument YAML
     file. Section layout (after the two are merged):
     [stel] -> StarParams (+ pl_teff/pl_mag/pl_vsini/pl_sep for a companion)
-    [filt] -> band (user; family is derived from it unless set explicitly)
-              + filter_path/zp_file (instrument)
+              + band, the photometric band mag is quoted in, and an optional
+              family override (otherwise derived from the band). `extinction`
+              (A_V in mag, default 0) becomes StarParams.Av.
+    [filt] -> filter_path/zp_file (instrument-only)
     [atm]  -> pwv/seeing_set (user) + telluric_file/sky_path (instrument)
     [telescope] -> area_m2/diameter_m, fed to AOSystem, Spectrograph and
               TrackingCamera alike (instrument-only)
@@ -135,7 +140,8 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     [ao]   -> AOSystem (mode/mag/teff/mag_band from user; tt_static/lo_wfe/
               defocus/ho_wfe_file/tt_dynamic_file/contrast_profile_path
               from instrument)
-    [obs]  -> texp/texp_frame_set/nsamp/zenith_angle (user-only)
+    [obs]  -> texp/texp_frame_set/zenith_angle (user-only; samples up the
+              ramp are derived from the frame time, not configurable)
     [track] -> TrackingCamera (instrument-only; only built if present)
 
     inputs
@@ -212,15 +218,18 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     obs = _section(config, 'obs')
     track = _resolve_paths(_section(config, 'track'), data_folder)
 
+    # [stel] extinction is the V-band A_V of the sightline, so it applies to
+    # the companion as well as the star
+    extinction = stel.get('extinction', 0)
     star = StarParams(teff=stel['teff'], mag=stel['mag'], vsini=stel.get('vsini', 0), rv=stel.get('rv', 0),
-                       logg=stel.get('logg', 4.5), phoenix_folder=stel.get('phoenix_folder'),
+                       logg=stel.get('logg', 4.5), Av=extinction, phoenix_folder=stel.get('phoenix_folder'),
                        sonora_folder=stel.get('sonora_folder'))
 
     pl_sep = stel.get('pl_sep', 0)
     companion = None
     if pl_sep:
         companion = StarParams(teff=stel['pl_teff'], mag=stel['pl_mag'], vsini=stel.get('pl_vsini', 0),
-                                rv=stel.get('rv', 0), logg=stel.get('logg', 4.5),
+                                rv=stel.get('rv', 0), logg=stel.get('logg', 4.5), Av=extinction,
                                 phoenix_folder=stel.get('phoenix_folder'), sonora_folder=stel.get('sonora_folder'))
 
     atmosphere = Atmosphere(telluric_file=atm['telluric_file'], sky_path=atm.get('sky_path'),
@@ -253,10 +262,12 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
                                          blocking_filter_file=track.get('blocking_filter_file'), **telescope)
 
     kwargs = dict(star=star, spectrograph=spectrograph, atmosphere=atmosphere, ao_system=ao_system,
-                  filt_band=filt.get('band', 'H'), filt_family=filt.get('family'),
+                  # band the star's magnitude is quoted in, so it sits with the star in [stel];
+                  # the filter curves it selects from are instrument paths, still under [filt]
+                  filt_band=stel.get('band', 'H'), filt_family=stel.get('family'),
                   filter_path=filt.get('filter_path'), zp_file=filt.get('zp_file'),
                   texp=obs.get('texp', 900), texp_frame_set=obs.get('texp_frame_set', 'default'),
-                  nsamp=obs.get('nsamp', 1), zenith_angle=obs.get('zenith_angle', 45),
+                  zenith_angle=obs.get('zenith_angle', 45),
                   companion=companion, pl_sep=pl_sep, tracking_camera=tracking_camera)
     kwargs.update(overrides)
     return Simulate(**kwargs)

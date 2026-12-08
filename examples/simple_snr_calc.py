@@ -16,20 +16,27 @@ except NameError: # running interactively; assume cwd is examples/
 sys.path.insert(0, str(ROOT))
 
 from specsim.config import simulate_from_config
-from specsim import plot
 import os
 
 plt.ion()
 
 if __name__=='__main__':
 	#load inputs
-	configfile = str(ROOT / 'configs' / 'modhis_snr.cfg')
+	configfile = str(ROOT / 'configs' / 'hispec_snr.cfg')
 	sim = simulate_from_config(configfile)
 
-	observation = sim.snr()
-	plot.plot_snr_orders(sim.spectrograph, sim.ao_system, sim.filt, sim.star, snrtype='res_element', mode='peak',savepath='./output/')
+	observation = sim.observe()
+	sim.plot_snr_orders(snrtype='res_element', mode='peak', savepath='./output/')
 	#plt.axhline(30,c='k',ls='--')
-	#plot.plot_snr(sim.spectrograph, sim.ao_system, sim.filt, sim.star, snrtype='res_element', savepath='./output/')
+	#sim.plot_snr(snrtype='res_element', savepath='./output/')
 	#plt.axhline(30,c='k',ls='--')
 	rv = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2)
-	plot.plot_rv_err(sim.spectrograph, rv, sim.atmosphere, sim.star, sim.filt, savefig=True, savepath='./output/')
+	sim.plot_rv_err(rv, savepath='./output/')
+	sim.plot_coupling()
+	#sim.plot_doppler_spectrographs()
+	#sim.plot_snr()
+	sim.plot_spec_background()
+	#sim.plot_telluric_mask()
+	#sim.plot_throughput()
+	#sim.plot_track_background()
+	#sim.plot_tracking_bands()

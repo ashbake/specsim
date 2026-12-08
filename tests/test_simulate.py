@@ -79,7 +79,7 @@ def sim():
 
 @pytest.fixture(scope="module")
 def observation(sim):
-    return sim.snr()
+    return sim.observe()
 
 
 def test_snr(observation, golden):
@@ -125,7 +125,7 @@ def fresh_sim():
 
 
 def median_snr(sim):
-    return np.nanmedian(sim.snr().snr_res_element)
+    return np.nanmedian(sim.observe().snr_res_element)
 
 
 def test_set_ao_wfe(fresh_sim):
@@ -451,7 +451,7 @@ def test_set_star_band_reloads_the_companion(tmp_path, monkeypatch):
 
 
 def test_band_defaults_to_h_when_the_cfg_omits_it(tmp_path, monkeypatch):
-    "Simulate.__init__ and simulate_from_config must agree on the fallback band -- they used to disagree ('H' vs 'J'), which would silently change every result for a cfg with no [filt] band."
+    "Simulate.__init__ and simulate_from_config must agree on the fallback band -- they used to disagree ('H' vs 'J'), which would silently change every result for a cfg with no [stel] band."
     cfg = tmp_path / "noband.cfg"
     cfg.write_text(re.sub(r'^band=H\s*$', '', open(CONFIG_FILE).read(), flags=re.M))
     monkeypatch.chdir(tmp_path)
@@ -483,7 +483,7 @@ def order_diagnostics(sim):
 def test_rv_error_falls_with_snr_and_cleanliness(fresh_sim):
     "More photons -> better RV precision, and cleaner orders -> better RV precision. Both correlations must be negative; a sign flip here is the symptom of an inverted information-content weighting."
     sim = fresh_sim
-    sim.snr()
+    sim.observe()
     rv = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2)
     snr_o, tel_o, _ = order_diagnostics(sim)
     ok = np.isfinite(rv.rv_order) & np.isfinite(snr_o)
@@ -496,10 +496,10 @@ def test_rv_error_falls_with_snr_and_cleanliness(fresh_sim):
 def test_rv_error_improves_with_exposure_time(fresh_sim):
     "Photon-limited precision scales as 1/sqrt(t), so 4x the exposure should approach 2x better -- bounded loosely since the rv_floor is added in quadrature."
     sim = fresh_sim
-    sim.snr()
+    sim.observe()
     rv_900 = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2).rv_tot
     sim.set_obs(texp=3600)
-    sim.snr()
+    sim.observe()
     rv_3600 = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2).rv_tot
     assert rv_3600 < rv_900
     assert 1.2 < rv_900 / rv_3600 < 2.2
@@ -507,10 +507,10 @@ def test_rv_error_improves_with_exposure_time(fresh_sim):
 
 def test_rv_error_worsens_for_a_fainter_star(fresh_sim):
     sim = fresh_sim
-    sim.snr()
+    sim.observe()
     bright = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2).rv_tot
     sim.set_star(mag=14)
-    sim.snr()
+    sim.observe()
     assert sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2).rv_tot > bright
 
 
@@ -526,7 +526,7 @@ def test_rv_signal_is_not_divided_by_the_throughput_continuum(fresh_sim):
     observed photon spectrum up to the telluric division alone.
     """
     sim = fresh_sim
-    sim.snr()
+    sim.observe()
     rv = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2)
     sp = sim.spectrograph
 
@@ -550,7 +550,7 @@ def test_rv_noise_is_divided_by_the_same_telluric_as_the_signal(fresh_sim):
     """
     import specsim.analyze as az
     sim = fresh_sim
-    sim.snr()
+    sim.observe()
     consistent = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2)
 
     # recompute with the old, inconsistent noise by intercepting get_rv_precision
@@ -579,3 +579,61 @@ def test_rv_noise_is_divided_by_the_same_telluric_as_the_signal(fresh_sim):
     ratio_clean = np.median(consistent.rv_order[clean] / before.rv_order[clean])
     assert ratio_dirty > 1.0          # telluric orders get (correctly) worse
     assert ratio_dirty > ratio_clean  # and more so than clean ones
+
+
+# ---- plot methods ----
+#
+# The figures themselves are not checked -- only the calling convention the
+# mixin promises: the scene is filled in, the exposure runs if the plot needs
+# it, a (fig, ax) pair comes back, and nothing is written unless asked.
+
+
+@pytest.fixture
+def agg():
+    "Render headlessly and close whatever the test drew."
+    import matplotlib
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+    yield plt
+    plt.close("all")
+
+
+def test_plot_returns_fig_and_ax_and_observes(fresh_sim, agg):
+    "A plot method fills in the scene from sim and runs the exposure itself."
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    sim = fresh_sim
+    assert not sim._observed
+
+    fig, ax = sim.plot_snr(snrtype="res_element")
+    assert isinstance(fig, Figure) and isinstance(ax, Axes)
+    assert sim._observed  # plot_snr needs observed data, so it ran observe() for us
+
+
+def test_plot_writes_only_when_given_a_savepath(fresh_sim, tmp_path, agg):
+    sim = fresh_sim
+    sim.plot_coupling()
+    assert list(tmp_path.iterdir()) == []
+
+    sim.plot_coupling(savepath=str(tmp_path) + os.sep)
+    assert [p.name for p in tmp_path.iterdir()] == ["coupling_throughput.png"]
+
+
+def test_plot_rv_err_computes_its_own_result(fresh_sim, agg):
+    "plot_rv_err runs rv_precision() when not given one, and accepts a precomputed result."
+    sim = fresh_sim
+    fig, axs = sim.plot_rv_err(telluric_cutoff=0.2, velocity_cutoff=2)
+    assert len(axs) == 2
+
+    rv = sim.rv_precision(telluric_cutoff=0.2, velocity_cutoff=2)
+    fig2, _ = sim.plot_rv_err(rv)
+    assert fig2 is not fig  # a second figure, not the first one redrawn
+
+
+def test_plot_track_background_needs_a_tracking_camera(fresh_sim, agg):
+    "The tracking plot surfaces the same error sim.tracking() raises, rather than an AttributeError on None."
+    sim = fresh_sim
+    sim.tracking_camera_config = None
+    with pytest.raises(ValueError, match="tracking_camera"):
+        sim.plot_track_background()

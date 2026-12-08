@@ -37,9 +37,36 @@ from specsim.paths import DATA_DIR
 from specsim.star import Star
 
 
+# Samples up the ramp: a frame is read non-destructively every SAMPLE_READ_TIME
+# seconds, so a frame fits texp_frame/SAMPLE_READ_TIME of them, capped at
+# NSAMP_MAX by the detector electronics. observe() always derives nsamp this
+# way -- it is a consequence of the frame time, not a free parameter, so there
+# is no way to set it and no way for it to drift out of step with texp_frame.
+SAMPLE_READ_TIME = 3.0  # [s] one non-destructive read of the science detector
+NSAMP_MAX = 64          # most samples up the ramp the electronics will take
+
+
 ##############################################################
 # Functions to load various input files and compute key things
 ###############################################################
+
+def default_nsamp(texp_frame):
+    """
+    Number of samples up the ramp that fit in one frame.
+
+    input:
+    ------
+    texp_frame [s]
+        exposure time of a single frame
+
+    output:
+    -------
+    int
+        texp_frame/SAMPLE_READ_TIME, floored, clipped to [1, NSAMP_MAX].
+        At least 1, since a frame is always read out once -- read noise
+        divides by sqrt(nsamp), so 0 would make the noise infinite.
+    """
+    return int(np.clip(texp_frame / SAMPLE_READ_TIME, 1, NSAMP_MAX))
 
 def get_sky_bg(x,sky_bg_v,sky_bg,npix=3,R=100000,diam=10,area=76):
     """
@@ -129,15 +156,15 @@ def get_contrast(wave,pl_sep,tel_diam,seeing,strehl):
     wvs = u.micron * wave.copy() /1000 # convert to microns
     seeing *= u.arcsec
 
-    #compute r0
-    r0 = 0.55e-6/(seeing.to(u.radian)) * u.m * u.radian #Easiest to ditch the seeing unit here. 
+    # compute r0
+    r0 = 0.55e-6/(seeing.to(u.radian)) * u.m * u.radian # Easiest to ditch the seeing unit here. 
 
-    #The AO control radius in units of lambda/D
+    # The AO control radius in units of lambda/D
     cutoff = nactuators/2
 
     contrast = np.zeros_like(wvs)
 
-    #Dimitri to put in references to this math
+    # Dimitri to put in references to this math
     r0_sc = r0 * (wvs/(0.55*u.micron))**(6./5)
     w_halo = tel_diam / r0_sc
 
@@ -536,7 +563,7 @@ class Spectrograph:
         self.ao_system = None
         self.texp: Optional[float] = None
         self.texp_frame_set = 'default'
-        self.nsamp: Optional[int] = None
+        self.nsamp: Optional[int] = None   # derived from texp_frame by observe()
         self.zenith_angle: Optional[float] = None
         self.companion: Optional[Star] = None
         self.pl_sep: float = 0
@@ -630,7 +657,7 @@ class Spectrograph:
         return self
 
     def observe(self, x: np.ndarray, star: Star, atmosphere: Atmosphere, ao_system: AOSystem,
-                texp: float = 900, texp_frame_set='default', nsamp: int = 1,
+                texp: float = 900, texp_frame_set='default',
                 zenith_angle: float = 45, companion: Optional[Star] = None,
                 pl_sep: float = 0) -> "Spectrograph":
         """
@@ -644,6 +671,9 @@ class Spectrograph:
         per pixel (v, snr) and per resolution element (v_res_element,
         snr_res_element), plus max/mean SNR per echelle order.
 
+        The samples up the ramp used for read noise are derived from the
+        frame time that was picked (default_nsamp) and land on .nsamp.
+
         If pl_sep>0 (off-axis companion), additionally computes the
         companion flux and the stellar speckle contribution at the
         companion's separation (via ao_system.contrast_profile_path/MODHIS
@@ -656,7 +686,7 @@ class Spectrograph:
         Spectrograph(...).load(x, ao).observe(x, star, atm, ao).
         """
         self.star, self.atmosphere, self.ao_system = star, atmosphere, ao_system
-        self.texp, self.texp_frame_set, self.nsamp = texp, texp_frame_set, nsamp
+        self.texp, self.texp_frame_set = texp, texp_frame_set
         self.zenith_angle, self.companion, self.pl_sep = zenith_angle, companion, pl_sep
         spec, atm, aos = self, atmosphere, ao_system
 
@@ -697,6 +727,10 @@ class Spectrograph:
             self.nframes = int(np.ceil(self.texp / self.texp_frame))
             print('Texp per frame set to user defined value %s' % self.texp_frame)
             print('Nframes set to %s' % self.nframes)
+
+        # Samples up the ramp follow from the frame time
+        self.nsamp = default_nsamp(self.texp_frame)
+        print('Nsamp set to %s' % self.nsamp)
 
         # Degrade to spectrograph resolution after applying frame exposure time
         self.frame_phot_per_nm = phot_per_sec_nm * self.texp_frame

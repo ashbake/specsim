@@ -24,13 +24,13 @@ mag_arr= np.arange(8,22)
 snr_arr = [] # snr
 for mag in mag_arr:
 	sim.set_star(mag=mag)
-	snr_arr.append(sim.snr().snr_res_element)
+	snr_arr.append(sim.observe().snr_res_element)
 
 
 # plot
 plt.figure()
 xextent = YJHK[sim.filt.band]
-v_res_element = sim.snr().v_res_element
+v_res_element = sim.observe().v_res_element
 iband = np.where((v_res_element > xextent[0]) & (v_res_element < xextent[1]))[0]
 plt.semilogy(mag_arr,np.median(np.array(snr_arr)[:,iband],axis=1),label=sim.filt.band) # sqrt 3 hack to get res element snr
 plt.plot(mag_arr,mag_arr*0 + 30,'k--')

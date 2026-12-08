@@ -7,7 +7,7 @@ The usual entry point is simulate_from_config(), which reads a user-facing
 
     from specsim import simulate_from_config
     sim = simulate_from_config('./configs/modhis_snr.cfg')
-    observation = sim.snr()
+    observation = sim.observe()
 
 The domain objects Simulate builds (Star, Bandpass, Atmosphere, AOSystem,
 Spectrograph, TrackingCamera, Observation) are re-exported here so they can

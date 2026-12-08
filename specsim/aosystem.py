@@ -193,6 +193,7 @@ class AOSystem:
             else:
                 ao_mag, ao_filt = self.mag, (mag_filt if mag_filt is not None else filt)
             ao_star = Star(StarParams(teff=self.teff, mag=ao_mag, vsini=0, rv=0, logg=star.params.logg,
+                                       Av=star.params.Av,  # same sightline as the science star
                                        phoenix_folder=star.params.phoenix_folder, sonora_folder=star.params.sonora_folder)
                            ).load(x, ao_filt)
             self.ao_star = ao_star
