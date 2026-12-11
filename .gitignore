@@ -12,6 +12,12 @@ __pycache__/
 # plots written to the repo root by the examples / plot_tools default savepath
 /*.png
 
+# figures and cached grids the example notebooks/scripts regenerate
+examples/output/
+
+# notes / write-ups exported to the repo root
+/*.pdf
+
 # large data files that are downloaded rather than committed (see README);
 # everything else under data/ ships with the repo
 data/telluric/psg_out_2020.08.02_l0_800nm_l1_2700nm_res_0.001nm_lon_204.53_lat_19.82_pres_0.5826.fits
