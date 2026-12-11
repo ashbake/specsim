@@ -14,7 +14,9 @@ import numpy as np
 import pytest
 
 from specsim.functions import integrate
-from specsim.star import Star, StarParams, extinction, load_phoenix, load_sonora
+from specsim.star import Star, StarParams, load_phoenix, load_sonora
+
+extinction = Star._extinction
 
 from conftest import PHOENIX_DIR, SONORA_DIR
 

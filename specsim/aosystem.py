@@ -26,6 +26,15 @@ from specsim.bandpass import Bandpass
 from specsim.functions import calc_strehl_marechal, tophat, tt_to_strehl
 from specsim.star import Star, StarParams
 
+# Modes in the WFE tables that mode='auto' never picks; they're only used when
+# asked for by name. SH_measured is NGS_SH recalibrated on Keck telemetry
+# (2026-09-21, five stable closed-loop captures, ZA 45, loop gain 0.094:
+# HO 145 nm vs the 149 nm simulated floor, tip-tilt 1.90 vs 2.90 mas per
+# axis, removed in quadrature). It beats NGS_SH for every bright star, so
+# letting auto choose it would silently swap the simulated NGS_SH for the
+# measured one in every run.
+AUTO_EXCLUDED_MODES = ('SH_measured',)
+
 def load_WFE(ho_wfe_file, tt_wfe_file, zenith_angle, seeing):
     """
     Load new-format WFE files where AO performance (high order WFE and
@@ -144,7 +153,8 @@ class AOSystem:
         'default') or from a freshly loaded model at teff/mag otherwise.
         The Strehl for each candidate mode is computed from its HO WFE
         (Marechal approximation) and TT WFE, and either the mode with the
-        highest Strehl is picked (mode=='auto') or the requested mode is
+        highest Strehl is picked (mode=='auto', skipping
+        AUTO_EXCLUDED_MODES such as SH_measured) or the requested mode is
         used. Also builds the dichroic transmission applied to the
         tracking light path (pywfs_dichroic) and the per-wavelength Strehl
         used later for fiber coupling (ho_strehl).
@@ -243,7 +253,8 @@ class AOSystem:
             # if user wants the code to pick best mode:
             if self.mode == 'auto' or self.mode == 'Auto':
                 print('Auto AO Mode')
-                i_AO = np.argmax(np.array(strehl))
+                candidates = np.array([m not in AUTO_EXCLUDED_MODES for m in ao_modes])
+                i_AO = int(np.argmax(np.where(candidates, strehl, -np.inf)))
             # if the user selected a specific mode:
             else:
                 if self.mode in ao_modes:

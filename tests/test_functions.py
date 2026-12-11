@@ -27,7 +27,7 @@ def test_integrate_of_linear_ramp():
     # trapezoidal rule is exact for a linear function
     x = np.linspace(0, 5, 50)
     y = 2 * x + 1
-    expected = np.trapz(y, x)
+    expected = 5**2 + 5   # analytic integral of 2x+1 over [0, 5]
     assert integrate(x, y) == pytest.approx(expected, rel=1e-12)
 
 

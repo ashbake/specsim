@@ -758,10 +758,10 @@ def plot_tracking_bands(star,atmosphere,ao_system,trackbands=['J','JHgap','H'],p
 
 	# get J band
 	Jbandpass, center_wavelength = get_tracking_band(star.v,'J')
-	sumflux_J = np.trapz(spectrum[np.where(Jbandpass>0.1)],star.v[np.where(Jbandpass>0.1)])
+	sumflux_J = trapezoid(spectrum[np.where(Jbandpass>0.1)],star.v[np.where(Jbandpass>0.1)])
 	for i,band in enumerate(trackbands):
 		bandpass, center_wavelength = get_tracking_band(star.v,band)
-		sumflux = np.trapz(spectrum[np.where(bandpass>0.1)],star.v[np.where(bandpass>0.1)])
+		sumflux = trapezoid(spectrum[np.where(bandpass>0.1)],star.v[np.where(bandpass>0.1)])
 		if i%2==0: plt.text(center_wavelength-50, 0.8*np.max(bandpass),str(round(100*sumflux/sumflux_J,1))+'%',fontsize=10)
 		if i%2==1: plt.text(center_wavelength-50, 0.9*np.max(bandpass),str(round(100*sumflux/sumflux_J,1))+'%',fontsize=10)
 

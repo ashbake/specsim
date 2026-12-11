@@ -196,7 +196,8 @@ class Simulate(SimulatePlotsMixin):
             teff >= 2300, Sonora below)
         vsini - float [km/s], rotational broadening
         rv - float [km/s], Doppler shift (e.g. to move lines off tellurics)
-        logg - float, surface gravity; PHOENIX models only
+        logg - float, surface gravity (cgs); picks the PHOENIX file, or the
+            nearest Sonora gravity for teff < 2300
         Av - float [mag], interstellar extinction reddening the model
             spectrum (CCM89, Rv=3.1). It is applied before the magnitude
             scaling, so `mag` stays the observed magnitude in `band` and
@@ -256,6 +257,75 @@ class Simulate(SimulatePlotsMixin):
             # extinction does for both at config time
             self.companion = Star(replace(self.companion.params, Av=Av)).load(self.x, self.filt)
         self._reselect_ao()
+        return self
+
+    def set_companion(self, *, sep=UNSET, mag=UNSET, teff=UNSET, vsini=UNSET, logg=UNSET,
+                      spec_file=UNSET, spec_model=UNSET, phoenix_folder=UNSET, sonora_folder=UNSET) -> "Simulate":
+        """
+        Change the off-axis companion and reload its spectrum. If the scene
+        has no companion yet, one is created from these values, taking any
+        not given from the science star (rv, Av and the model folders follow
+        the star; teff/mag must be given).
+
+        inputs (all optional; anything not passed is left unchanged)
+        ------
+        sep - float [mas], separation from the star; 0 puts the fiber back
+            on axis (the companion is kept but not observed)
+        mag - float, apparent magnitude, in the same band as the star's
+        teff - float [K]; Sonora Bobcat below 2300 K, PHOENIX above
+        vsini - float [km/s]
+        logg - float (cgs); picks the nearest Sonora gravity for teff < 2300
+        spec_file, spec_model - an exact model file to load instead (e.g. a
+            Sonora Diamondback spectrum); see StarParams. Pass spec_file=None
+            to go back to picking by teff/logg.
+        phoenix_folder, sonora_folder - str, model grid folders
+
+        output
+        ------
+        self, so calls can be chained: sim.set_companion(sep=35).observe()
+        """
+        updates = _given(mag=mag, teff=teff, vsini=vsini, logg=logg, spec_file=spec_file,
+                          spec_model=spec_model, phoenix_folder=phoenix_folder, sonora_folder=sonora_folder)
+        if updates or self.companion is None:
+            if self.companion is None:
+                if 'teff' not in updates or 'mag' not in updates:
+                    raise ValueError("this scene has no companion yet, so set_companion() needs teff and mag")
+                base = replace(self.star.params, vsini=0, logg=4.5, diam_mas=0.0, spec_file=None, spec_model=None)
+            else:
+                base = self.companion.params
+            self.companion = Star(replace(base, **updates)).load(self.x, self.filt)
+        if sep is not UNSET:
+            self.pl_sep = sep
+            # the PIAA boost in the coupling depends on whether the fiber is on axis
+            self.spectrograph.load(self.x, self.ao_system, pl_sep=self.pl_sep)
+        self._invalidate()
+        return self
+
+    def set_vfn(self, *, on=UNSET, charge=UNSET, coupling_file=UNSET) -> "Simulate":
+        """
+        Change the vortex fiber nulling (VFN) setup used for an off-axis
+        companion. Only affects the exposure, so nothing is reloaded.
+
+        inputs (all optional; anything not passed is left unchanged)
+        ------
+        on - bool, use VFN for the companion (ignored on axis)
+        charge - 0 (phase knife), 1 or 2 (vortex); must match coupling_file
+        coupling_file - str, the mask's planet coupling vs separation [lambda/D]
+
+        output
+        ------
+        self, so calls can be chained: sim.set_vfn(charge=2, coupling_file=...).observe()
+        """
+        spec = self.spectrograph
+        new_on = spec.vfn if on is UNSET else bool(on)
+        new_charge = spec.vfn_charge if charge is UNSET else int(charge)
+        new_file = spec.vfn_coupling_file if coupling_file is UNSET else coupling_file
+        if new_on and new_file is None:
+            raise ValueError("VFN needs a coupling_file (a coupling-vs-separation curve)")
+        if new_on and new_charge not in (0, 1, 2):
+            raise ValueError("charge must be 0 (phase knife), 1 or 2, got %r" % new_charge)
+        spec.vfn, spec.vfn_charge, spec.vfn_coupling_file = new_on, new_charge, new_file
+        self._invalidate()
         return self
 
     def set_filter(self, *, band=UNSET, family=UNSET) -> "Simulate":

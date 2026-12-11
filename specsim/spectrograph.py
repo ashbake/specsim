@@ -278,115 +278,86 @@ def get_MODHIS_contrast(folder, ao_mode, seeing, zenith_angle, magnitude, waves,
 
     return overall_contrast
 
-def get_speckle_noise_vfn(wave,ho_wfe,tt_dyn,pl_sep,mag,seeing,strehl,tel_diam,vortex_charge):
+VFN_CHARGE_LABELS = {0: 'phase knife', 1: 'charge-1 vortex', 2: 'charge-2 vortex'}
+
+# Empirical VFN leakage coefficients per mask, keyed by vortex charge (0 = phase knife).
+# Refit for the Keck pupil and HISPEC fibers (J/H/K mean); the WFE coefficients
+# were last updated 2026-11-09 from 2026-09-21 HAKA telemetry (5 stable captures,
+# fiber at mask centre, HO WFE from the HAKA table). Previous values in comments.
+VFN_WFE_COEFF = {1: 0.892,    # prev 0.840 (2021-01-11, 2019-06-17 pyWFS data)
+                 2: 1.237,    # prev 1.650 (2021-01-11)
+                 0: 0.619}    # prev 0.69
+VFN_TT_COEFF = {1: 1.05,      # Ruane et al. 2019: 1
+                2: 1.04,      # Ruane et al. 2019: 1
+                0: 0.85}      # edge-angle average; tt_dyn per axis
+VFN_GEO_COEFF = {1: 3.93,     # Ruane et al. 2019: 3.5
+                 2: 4.37,     # Ruane et al. 2019: 4.2
+                 0: 4.36}     # edge-angle average
+
+
+def get_contrast_vfn(wave, ho_wfe, tt_dyn, tel_diam, vortex_charge, host_diameter=0.0):
     """
-    Estimate residual on-axis stellar leakage (contrast) for a vector
-    vortex fiber nulling (VFN) coronagraph, i.e. the planet is off axis
-    while the star is (imperfectly) nulled by the vortex.
-    Sums three leakage terms, each approximated as a power law in units
-    of lambda/D and calibrated against simulations/references: (1)
-    leakage from high-order wavefront error (quasi-static/AO residual
-    speckles), using an empirically-fit coefficient set by the vortex
-    charge; (2) leakage from dynamic tip/tilt jitter, using the
-    approximation of Ruane et al. 2019 (Eq. 3); and (3) geometric
-    leakage from the finite angular size of the host star, using the
-    fit of Ruane et al. 2019 (Fig. 7c). The three terms are summed and
-    the result is clipped to a maximum contrast of 1.
-    taken from https://github.com/planetarysystemsimager/psisim/blob/kpic/psisim/instruments/modhis.py#L441C1-L441C1
-    planet is off axis, star gets reduction in throughput due to vortex
+    Estimate residual on-axis stellar leakage (contrast) for a vortex fiber
+    nuller (VFN), i.e. the planet is off axis while the star is
+    (imperfectly) nulled by the mask.
+    Sums three leakage terms, each a power law in units of lambda/D:
+    (1) leakage from high-order wavefront error, with an empirically fit
+    coefficient per mask; (2) leakage from dynamic tip/tilt jitter
+    (Ruane et al. 2019, Eq. 3); and (3) geometric leakage from the finite
+    angular size of the host star (Ruane et al. 2019, Fig. 7c). The sum is
+    clipped to a maximum contrast of 1.
+    Adapted from https://github.com/planetarysystemsimager/psisim/blob/kpic/psisim/instruments/modhis.py#L441C1-L441C1
+    https://arxiv.org/pdf/1908.09780.pdf
 
     inputs
     ------
     wave [nm]     - wavelength array
-    ho_wfe [nm]   - High order wave front error (quasi-static/AO residual
-                    wavefront error) used to estimate the WFE-driven
-                    stellar leakage term
-    tt_dyn [mas]  - Dynamic tip/tilt jitter amplitude, used to estimate
-                    the tip/tilt-driven stellar leakage term
-    pl_sep [mas]  - angular separation of the planet from the host star
-                    (carried through for context; not currently used in
-                    the leakage calculation below)
-    mag           - stellar magnitude (carried through for context; not
-                    currently used in the leakage calculation below)
-    seeing [arcsec] - seeing during the observation (carried through for
-                    context; not currently used in the leakage
-                    calculation below)
-    strehl        - Strehl ratio of the AO correction (carried through
-                    for context; not currently used in the leakage
-                    calculation below)
-    tel_diam [m]  - telescope diameter
-    vortex_charge - integer topological charge of the vortex coronagraph
-                    (1 or 2); selects the empirical WFE and geometric
-                    leakage coefficients
+    ho_wfe [nm]   - high-order wavefront error
+    tt_dyn [mas]  - dynamic tip/tilt jitter
+    tel_diam [m]  - telescope diameter (the D of lambda/D)
+    vortex_charge - 1 or 2 for a vortex, 0 for a phase knife; selects the
+                    empirical WFE, tip/tilt and geometric coefficients. The
+                    knife's null is first order, like charge 1.
+    host_diameter [mas] - angular diameter of the host star, for the
+                    geometric leakage term (default 0, no geometric leakage)
 
     outputs
     -------
     contrast - array, same shape as wave
-        total estimated on-axis stellar leakage contrast (dimensionless,
-        sum of WFE, tip/tilt, and geometric leakage terms), clipped to
-        be <= 1
-
-    TODO
-    ----
-    need planet throughput to accompany it since off axis?
-    note: this function references an undefined `host_diameter`
-    variable (not one of the listed inputs) for the geometric leakage
-    term; see function body.
+        total on-axis stellar leakage (dimensionless), clipped to <= 1
     """
-    # apply units
-    ho_wfe *= u.nm
-    tt_dyn *= u.mas
-    wvs = u.micron * wave.copy() /1000 # convert to microns
-    tel_diam *= u.m
-    host_diameter *=u.mas
+    if vortex_charge not in VFN_WFE_COEFF:
+        raise ValueError("vortex_charge must be 0 (phase knife), 1 or 2, got %r" % vortex_charge)
+    order = 2 * max(vortex_charge, 1)  # knife null is first order, like charge 1
 
-    #-- Get Stellar leakage due to WFE
-    #Pick the WFE coefficient based on the vortex charge. Coeff values emprically determined in simulation
-    if vortex_charge == 1:
-        wfe_coeff = 0.840       # Updated on 1/11/21 based on 6/17/19 pyWFS data
-    elif vortex_charge == 2:
-        wfe_coeff = 1.650       # Updated on 1/11/21 based on 6/17/19 pyWFS data
+    wvs_m = np.asarray(wave, dtype=float) * 1e-9
+    lam_over_d = wvs_m / tel_diam                 # [rad]
+    mas_to_rad = np.pi / 180 / 3600 / 1000
 
-    #Approximate contrast from WFE
-    contrast = (wfe_coeff * ho_wfe.to(u.micron) / wvs)**(2.) # * self.vortex_charge)
+    # leakage from wavefront error
+    contrast = (VFN_WFE_COEFF[vortex_charge] * ho_wfe * 1e-9 / wvs_m) ** 2
+    # leakage from tip/tilt jitter
+    contrast += VFN_TT_COEFF[vortex_charge] * (tt_dyn * mas_to_rad / lam_over_d) ** order
+    # geometric leakage from the finite stellar disk
+    contrast += (host_diameter * mas_to_rad / lam_over_d / VFN_GEO_COEFF[vortex_charge]) ** order
 
-    #-- Get Stellar leakage due to Tip/Tilt Jitter
-    # Convert jitter to lam/D
-    ttlamD = tt_dyn.to(u.radian) / (wvs.to(u.m)/ tel_diam) / u.radian
+    return np.minimum(contrast, 1.)
 
-    # Use leakage approx. from Ruane et. al 2019
-        # https://arxiv.org/pdf/1908.09780.pdf      Eq. 3
-    ttnull = (ttlamD)**(2*vortex_charge)
 
-    # Add to total contrast
-    contrast += ttnull
+def load_vfn_coupling(filename):
+    """
+    Read a VFN planet-coupling curve: '#' comment header, then a CSV with a
+    column-name row and columns (separation [lambda/D], coupling efficiency).
 
-    #-- Get Stellar leakage due to finite sized star (Geometric leakage)
-      # Assumes user has already set host diameter with set_vfn_host_diameter()
-      # Equation and coefficients are from Ruante et. al 2019
-        # https://arxiv.org/pdf/1908.09780.pdf     fig 7c
-    # Convert host_diameter to units of lambda/D
-    host_diam_LoD = host_diameter.to(u.radian) / (wvs.to(u.m)/tel_diam) /u.radian
+    output
+    ------
+    sep_lod, coupling - arrays
+    """
+    with open(filename) as f:
+        lines = [line for line in f if not line.startswith('#')]
+    table = np.loadtxt(lines[1:], delimiter=',')
+    return table[:, 0], table[:, 1]
 
-    # Define Coefficients for geometric leakage equation
-    if vortex_charge == 1:
-        geo_coeff = 3.5
-    elif vortex_charge == 2:
-        geo_coeff = 4.2
-
-    # Compute leakage
-    geonull = (host_diam_LoD / geo_coeff)**(2*vortex_charge)
-
-    # Add to total contrast
-    contrast += geonull
-
-    #convert to ndarray for consistency with contrast returned by other modes
-    contrast = np.array(contrast)
-
-    #Make sure nothing is greater than 1.
-    contrast[contrast>1] = 1.
-
-    return contrast
 
 def get_order_bounds(filename):
     """
@@ -527,7 +498,25 @@ class Spectrograph:
                  coupling_path: Optional[str] = None, transmission_file: Optional[str] = None,
                  inst_background_file: Optional[str] = None,
                  order_bounds_file: Optional[str] = None,
-                 area_m2: float = 76, diameter_m: float = 10):
+                 area_m2: float = 76, diameter_m: float = 10,
+                 vfn: bool = False, vfn_charge: int = 1, vfn_coupling_file: Optional[str] = None):
+        """
+        vfn - bool, vortex fiber nulling mode for an off-axis companion
+            (pl_sep > 0): the planet's throughput comes from the coupling-vs-
+            separation curve in vfn_coupling_file instead of the SMF coupling
+            grid, and the star's speckle contrast is the VFN null leakage
+            (get_contrast_vfn) instead of the AO contrast. Ignored on axis.
+        vfn_charge - 1 or 2 for a vortex, 0 for a phase knife. Must match the
+            mask vfn_coupling_file was computed for.
+        vfn_coupling_file - str, VFN planet coupling vs separation [lambda/D]
+        """
+        if vfn and vfn_coupling_file is None:
+            raise ValueError("vfn=True needs vfn_coupling_file (a coupling-vs-separation curve)")
+        if vfn and vfn_charge not in VFN_CHARGE_LABELS:
+            raise ValueError("vfn_charge must be 0 (phase knife), 1 or 2, got %r" % vfn_charge)
+        self.vfn = bool(vfn)
+        self.vfn_charge = int(vfn_charge)
+        self.vfn_coupling_file = vfn_coupling_file
         self.l0 = l0
         self.l1 = l1
         self.res = res
@@ -693,7 +682,20 @@ class Spectrograph:
         # flux density is stellar flux * telescope area * spectrograph throughput * atmospheric absorption
         # If planet separation is >0, compute for the planet also
         phot_per_sec_nm = star.s * spec.area_m2 * spec.ytransmit * np.abs(atm.s)
-        if self.pl_sep > 0:
+        if self.pl_sep > 0 and spec.vfn:
+            # VFN: the planet couples through the mask's off-axis coupling curve,
+            # in place of the SMF coupling and HO Strehl (no PIAA either)
+            sep_lod, coupling_lod = load_vfn_coupling(spec.vfn_coupling_file)
+            pl_sep_rad = self.pl_sep * 1e-3 / 206265                     # mas -> rad
+            pl_sep_lod = pl_sep_rad / (x * 1e-9 / spec.diameter_m)        # lambda/D at each wavelength
+            vfn_coupling = np.interp(pl_sep_lod, sep_lod, coupling_lod, left=0, right=0)
+            ytransmit_pl = spec.base_throughput * vfn_coupling * aos.pywfs_dichroic
+            phot_per_sec_nm_pl = self.companion.s * spec.area_m2 * ytransmit_pl * np.abs(atm.s)
+            # star leakage through the null
+            contrast = get_contrast_vfn(x, aos.ho_wfe, aos.tt_dynamic, spec.diameter_m,
+                                        spec.vfn_charge, host_diameter=star.params.diam_mas)
+            print("Using VFN contrast model (%s)." % VFN_CHARGE_LABELS[spec.vfn_charge])
+        elif self.pl_sep > 0:
             phot_per_sec_nm_pl = self.companion.s * spec.area_m2 * spec.ytransmit * np.abs(atm.s)
             try:
                 contrast = get_MODHIS_contrast(aos.contrast_profile_path, aos.mode_chosen, atm.seeing,

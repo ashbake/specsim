@@ -9,6 +9,9 @@ from scipy import interpolate, signal
 SPEEDOFLIGHT = 2.998e8  # m/s
 GAUSSCONST = (2. * (2. * np.log(2))**0.5)  # FWHM = GAUSSCONST * sigma
 
+# np.trapz was renamed np.trapezoid in NumPy 2.0 (trapz now warns); support both
+trapezoid = getattr(np, 'trapezoid', None) or np.trapz
+
 all = {'integrate','gaussian', 'define_lsf', 'vac_to_stand', 'setup_band', 'resample'}
 
 
@@ -28,7 +31,7 @@ def integrate(x,y):
     integral - float
         definite integral of y over the range of x (trapezoidal approximation)
     """
-    return np.trapz(y,x=x)
+    return trapezoid(y,x=x)
 
 def gaussian(x, shift, sig):
     """

@@ -19,7 +19,7 @@ from astropy.modeling.models import BlackBody
 
 from specsim.aosystem import AOSystem
 from specsim.atmosphere import Atmosphere
-from specsim.functions import calc_plate_scale, calc_strehl, sum_total_noise, tophat
+from specsim.functions import calc_plate_scale, calc_strehl, sum_total_noise, tophat, trapezoid
 from specsim.star import Star
 
 
@@ -374,7 +374,7 @@ def get_inst_bg_tracking(x,pixel_size,npix,blocking_filter_file):
     
     # thermal spectrum over npix, then integrate
     thermal_spectrum = fudge_factor * npix * QE * window_emissivity * blocking_filter * bb_spec_dens # units of ph/nm/s/pix
-    thermal = np.trapz(thermal_spectrum,wave)
+    thermal = trapezoid(thermal_spectrum,wave)
 
     return thermal_spectrum, thermal.value # spectrum in units of ph/nm/s
 
@@ -510,7 +510,7 @@ class TrackingCamera:
         # get sky background, spec is ph/nm/s. fwhm must be in arcsec
         self.sky_bg_spec = get_sky_bg_tracking(x, self.fwhm * self.platescale, atmosphere.v,
                                                             atmosphere.sky_bg, area=self.area_m2)
-        self.sky_bg_ph = np.trapz(self.sky_bg_spec * self.bandpass * self.ytransmit, x)  # sky bkg needs mult by throughput and bandpass profile
+        self.sky_bg_ph = trapezoid(self.sky_bg_spec * self.bandpass * self.ytransmit, x)  # sky bkg needs mult by throughput and bandpass profile
 
         # get photons in band
         self.signal_spec = star.s * self.texp * self.area_m2 * self.ytransmit * np.abs(atmosphere.s)
@@ -518,7 +518,7 @@ class TrackingCamera:
         # fac is empirically the fraction of light approx under 2D gaussian of FWHM~4pix,
         # which scales npix. This was tuned based on a actual toy centroiding model fit and gets results to match
         fac = 0.5
-        nphot = fac * self.strehl * np.trapz(self.signal_spec * self.bandpass, star.v)
+        nphot = fac * self.strehl * trapezoid(self.signal_spec * self.bandpass, star.v)
 
         # get noise
         self.noise = sum_total_noise(nphot, self.texp, 1, self.inst_bg_ph, self.sky_bg_ph, self.dark, self.rn, self.npix, 0)

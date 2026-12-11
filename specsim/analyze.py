@@ -176,20 +176,22 @@ def _matched_filter_snr(v, signal_spec, noise, star_v, tel_s, tel_rayleigh, res,
 
     # Get a median-filtered version of your model spectrum
     # smaller kernel size speeds up calculation, seems a little conservative (lower ccf snr out) bc doesnt smooth as well maybe
-    if np.any(model == None): model = signal_spec / sky_trans  # default to this bc at R~100k this is good enough and adds simplicity
-    model_medfilt = signal.medfilt(model, kernel_size=kernel_size)  # finds continuum of spectrum
-    # Subtract the median version from the original model, effectively high-pass filtering the model
-    model_filt = model - model_medfilt
-    model_filt[np.isnan(model_filt)] = 0.  # set nans to 0
-    model_filt[norm < norm_cutoff] = 0.     # set deep tellurics to 0
-    model_filt[bad_noise] = 0.            # set where noise is nan to 0
+    # sky_trans/norm are 0 in saturated tellurics; the nan/inf that produces is zeroed below
+    with np.errstate(divide='ignore', invalid='ignore'):
+        if np.any(model == None): model = signal_spec / sky_trans  # default to this bc at R~100k this is good enough and adds simplicity
+        model_medfilt = signal.medfilt(model, kernel_size=kernel_size)  # finds continuum of spectrum
+        # Subtract the median version from the original model, effectively high-pass filtering the model
+        model_filt = model - model_medfilt
+        model_filt[np.isnan(model_filt)] = 0.  # set nans to 0
+        model_filt[norm < norm_cutoff] = 0.     # set deep tellurics to 0
+        model_filt[bad_noise] = 0.            # set where noise is nan to 0
 
-    # Divide out the sky transmission
-    normed_signal = signal_spec / norm
-    # High-pass filter like with the model
-    signal_filt = normed_signal - model_medfilt / np.max(norm)  # subtract off model_medfilt instead to speed things up, gets very close
-    signal_filt[np.isnan(signal_filt)] = 0.
-    signal_filt[norm < norm_cutoff] = 0.
+        # Divide out the sky transmission
+        normed_signal = signal_spec / norm
+        # High-pass filter like with the model
+        signal_filt = normed_signal - model_medfilt / np.max(norm)  # subtract off model_medfilt instead to speed things up, gets very close
+        signal_filt[np.isnan(signal_filt)] = 0.
+        signal_filt[norm < norm_cutoff] = 0.
     signal_filt[bad_noise] = 0.
 
     def _ccf_snr(sub):
@@ -299,7 +301,8 @@ class Analyze:
 
         # make telluric only spectrum, resample onto spectrograph.v to match spectrograph.s
         self.atmosphere.rayleigh[self.atmosphere.rayleigh == 0] = np.inf
-        telluric_spec = self.atmosphere.s / self.atmosphere.rayleigh / self.atmosphere.o3  # no continuum altering things!
+        with np.errstate(divide='ignore', invalid='ignore'):  # 0/0 where saturated -> nan, zeroed next line
+            telluric_spec = self.atmosphere.s / self.atmosphere.rayleigh / self.atmosphere.o3  # no continuum altering things!
         telluric_spec[np.where(np.isnan(telluric_spec))] = 0
         telluric_spec_lores = degrade_spec(self.star.v, telluric_spec, self.spectrograph.res)
         v, telluric_spec_lores_resamp = resample(self.star.v, telluric_spec_lores, sig=np.mean(self.spectrograph.sig), dx=0, eta=1, mode='fast')

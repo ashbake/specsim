@@ -45,7 +45,10 @@ YJHK = {
 @lru_cache(maxsize=None)
 def load_zp_table(zp_file):
     "Cached read of a zeropoint lookup table -- avoids re-reading (and re-warning on) the same file every call."
-    return np.loadtxt(zp_file, dtype=str).T
+    # drop comment/blank lines ourselves: np.loadtxt warns when line 1 holds no data
+    with open(zp_file) as f:
+        rows = [line for line in f if line.strip() and not line.lstrip().startswith('#')]
+    return np.loadtxt(rows, dtype=str).T
 
 
 def available_bands(zp_file):

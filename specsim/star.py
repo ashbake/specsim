@@ -143,6 +143,67 @@ def load_sonora(stelname,wav_start=750,wav_end=780):
     return lam[isub]/10.0,spec[isub] * 10 * 100**2 #nm, phot/m2/s/nm (my fave)
 
 
+def load_diamondback(stelname, wav_start=750, wav_end=780):
+    """
+    Load a Sonora Diamondback (Morley et al. 2024) spectrum and return the
+    requested wavelength subarray in photon flux units.
+
+    Diamondback files differ from Bobcat (load_sonora) in two ways that
+    matter here:
+      - flux is F_lambda in W/m2/m (Bobcat is F_nu in erg/cm2/s/Hz), so the
+        c/lambda^2 conversion used in load_sonora must NOT be applied;
+      - the header length is not fixed, so non-numeric lines are skipped.
+
+    inputs:
+    -------
+    stelname - str
+        path to the Diamondback spectrum (columns: wavelength [micron],
+        flux [W/m2/m])
+    wav_start, wav_end - float
+        bounds of the returned subarray [nm]
+
+    returns:
+    --------
+    wavelength - array [nm], ascending
+    flux - array [phot/m2/s/nm]
+    """
+    rows = []
+    with open(stelname) as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            try:
+                rows.append((float(parts[0]), float(parts[1])))
+            except ValueError:
+                continue  # header / comment line
+    f = np.array(rows)
+    order = np.argsort(f[:, 0])
+    lam_nm = f[order, 0] * 1e3   # micron -> nm
+    flam = f[order, 1]           # W/m2/m
+
+    h = 6.62607015e-34
+    c = 2.99792458e8
+    phot = flam * (lam_nm * 1e-9) / (h * c) * 1e-9  # W/m2/m -> phot/s/m2/nm
+
+    isub = np.where((lam_nm > wav_start) & (lam_nm < wav_end))[0]
+
+    return lam_nm[isub], phot[isub]
+
+
+# Sonora Bobcat surface-gravity grid [m/s^2], as written in its filenames
+# (sp_t<teff>g<g>nc_m0.0). Evenly spaced in log g.
+SONORA_G_GRID = np.array([10, 17, 31, 56, 100, 178, 316, 562, 1000, 1780, 3160])
+
+
+def _infer_model_from_file(spec_file):
+    "Bobcat files are named sp_t..., PHOENIX lte..., Diamondback t...g...f..."
+    base = os.path.basename(spec_file)
+    if base.startswith('lte'):
+        return 'phoenix'
+    if base.startswith('sp_'):
+        return 'sonora'
+    return 'diamondback'
 
 
 @dataclass
@@ -152,10 +213,14 @@ class StarParams:
     mag: float = 10             # mag, in the Filter's bandpass passed to load()
     vsini: float = 0            # km/s
     rv: float = 0                # km/s, used to Doppler-shift the spectrum (e.g. to offset from tellurics)
-    logg: float = 4.5            # used for PHOENIX models only
+    logg: float = 4.5            # cgs; picks the PHOENIX file, and the nearest Sonora Bobcat gravity for teff < 2300
     Av: float = 0                # mag, V-band interstellar extinction applied to the model spectrum (CCM89, Rv=3.1); 0 leaves it untouched
     phoenix_folder: Optional[str] = None   # required if teff >= 2300
     sonora_folder: Optional[str] = None    # required if teff < 2300
+    diam_mas: float = 0.0        # angular diameter [mas]; only used for the VFN geometric leakage term
+    spec_file: Optional[str] = None  # explicit model spectrum to load instead of picking one by teff/logg
+                                     # (full path for Sonora/Diamondback; filename inside phoenix_folder for PHOENIX)
+    spec_model: Optional[Literal['phoenix', 'sonora', 'diamondback']] = None  # format of spec_file; inferred from its name if None
 
 
 class Star:
@@ -197,7 +262,7 @@ class Star:
         self.s: Optional[np.ndarray] = None             # scaled/broadened/shifted spectrum [phot/s/m2/nm]
         self.vraw: Optional[np.ndarray] = None           # raw model wavelength grid [nm]
         self.sraw: Optional[np.ndarray] = None           # raw model flux [phot/m2/s/nm]
-        self.model: Optional[Literal['phoenix', 'sonora']] = None
+        self.model: Optional[Literal['phoenix', 'sonora', 'diamondback']] = None
         self.stel_file: Optional[str] = None
         self.factor_0: Optional[float] = None            # scale factor applied to sraw to match params.mag in filt
 
@@ -379,7 +444,20 @@ class Star:
         return nphot_expected_0/nphot_model
 
     def _load_model_grid(self, teff, logg, wav_start, wav_end):
-        "Pick Sonora (teff < 2300K) vs PHOENIX and set vraw/sraw/model/stel_file."
+        """
+        Pick the model file and set vraw/sraw/model/stel_file. An explicit
+        params.spec_file wins (the caller chose the grid point, e.g. Bobcat
+        vs Diamondback); otherwise Sonora Bobcat for teff < 2300K, at the
+        grid gravity nearest logg, and PHOENIX above.
+        """
+        if self.params.spec_file is not None:
+            self.stel_file = self.params.spec_file
+            self.model = self.params.spec_model or _infer_model_from_file(self.stel_file)
+            if self.model == 'phoenix' and self.params.phoenix_folder is None:
+                raise ValueError("spec_file %s is a PHOENIX file, so phoenix_folder must be set too" % self.stel_file)
+            self.vraw, self.sraw = self._read_grid(wav_start, wav_end)
+            return
+
         # Both branches build a filename by concatenation, so an unset folder
         # surfaced as a bare "unsupported operand type(s) for +: 'NoneType' and
         # 'str'" that named neither the parameter nor the model. Say which one.
@@ -392,8 +470,11 @@ class Star:
                 "the instrument YAML." % (teff, model.upper() if model == 'phoenix' else 'Sonora',
                                           model, model, model, model))
         if teff < 2300:
-            g = '316'  # mks units, log10(316*100)=4.5, matches phoenix logg convention used below
-            self.stel_file = self.params.sonora_folder + 'sp_t%sg%snc_m0.0' % (int(teff), g)
+            # nearest grid gravity in log g (the grid is evenly spaced in log, so nearest
+            # in linear g would be biased low); g is mks, so log g(cgs) = log10(g) + 2.
+            # The default logg=4.5 gives g=316, the file used before logg was honoured here.
+            g = SONORA_G_GRID[np.argmin(np.abs(np.log10(SONORA_G_GRID) + 2 - logg))]
+            self.stel_file = self.params.sonora_folder + 'sp_t%sg%snc_m0.0' % (int(teff), int(g))
             self.model = 'sonora'
         else:
             teff_str = str(int(teff)).zfill(5)
@@ -417,6 +498,8 @@ class Star:
         """
         if self.model == 'sonora':
             vraw, sraw = load_sonora(self.stel_file, wav_start=wav_start, wav_end=wav_end)
+        elif self.model == 'diamondback':
+            vraw, sraw = load_diamondback(self.stel_file, wav_start=wav_start, wav_end=wav_end)
         else:
             vraw, sraw = load_phoenix(self.stel_file, self.params.phoenix_folder,
                                                      wav_start=wav_start, wav_end=wav_end)
@@ -433,6 +516,7 @@ class Star:
         tck = interpolate.splrep(x * doppler_factor, s, k=3, s=0)
         return interpolate.splev(x, tck, der=0, ext=1)
 
+    @staticmethod
     def _extinction(wave_nm, flux, Av, Rv=3.1):
         """
         Redden a spectrum by interstellar extinction, using the Cardelli, Clayton

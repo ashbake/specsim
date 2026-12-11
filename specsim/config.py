@@ -128,7 +128,10 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     """
     Build a Simulate from a user-facing .cfg file plus an instrument YAML
     file. Section layout (after the two are merged):
-    [stel] -> StarParams (+ pl_teff/pl_mag/pl_vsini/pl_sep for a companion)
+    [stel] -> StarParams (+ pl_teff/pl_mag/pl_vsini/pl_sep for a companion,
+              and optionally pl_logg and pl_spec_file/pl_spec_model to pick
+              its model, e.g. a Sonora Diamondback spectrum). host_diam_mas
+              is the star's angular diameter, used only by VFN.
               + band, the photometric band mag is quoted in, and an optional
               family override (otherwise derived from the band). `extinction`
               (A_V in mag, default 0) becomes StarParams.Av.
@@ -143,6 +146,8 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     [obs]  -> texp/texp_frame_set/zenith_angle (user-only; samples up the
               ramp are derived from the frame time, not configurable)
     [track] -> TrackingCamera (instrument-only; only built if present)
+    [vfn]  -> vortex fiber nulling for an off-axis companion (optional):
+              on (0/1), charge (0 = phase knife, 1, 2), coupling_file
 
     inputs
     ------
@@ -217,20 +222,22 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
     ao = _resolve_paths(_section(config, 'ao'), data_folder)
     obs = _section(config, 'obs')
     track = _resolve_paths(_section(config, 'track'), data_folder)
+    vfn = _resolve_paths(_section(config, 'vfn'), data_folder)
 
     # [stel] extinction is the V-band A_V of the sightline, so it applies to
     # the companion as well as the star
     extinction = stel.get('extinction', 0)
     star = StarParams(teff=stel['teff'], mag=stel['mag'], vsini=stel.get('vsini', 0), rv=stel.get('rv', 0),
                        logg=stel.get('logg', 4.5), Av=extinction, phoenix_folder=stel.get('phoenix_folder'),
-                       sonora_folder=stel.get('sonora_folder'))
+                       sonora_folder=stel.get('sonora_folder'), diam_mas=stel.get('host_diam_mas', 0.0))
 
     pl_sep = stel.get('pl_sep', 0)
     companion = None
     if pl_sep:
         companion = StarParams(teff=stel['pl_teff'], mag=stel['pl_mag'], vsini=stel.get('pl_vsini', 0),
-                                rv=stel.get('rv', 0), logg=stel.get('logg', 4.5), Av=extinction,
-                                phoenix_folder=stel.get('phoenix_folder'), sonora_folder=stel.get('sonora_folder'))
+                                rv=stel.get('rv', 0), logg=stel.get('pl_logg', stel.get('logg', 4.5)), Av=extinction,
+                                phoenix_folder=stel.get('phoenix_folder'), sonora_folder=stel.get('sonora_folder'),
+                                spec_file=stel.get('pl_spec_file'), spec_model=stel.get('pl_spec_model'))
 
     atmosphere = Atmosphere(telluric_file=atm['telluric_file'], sky_path=atm.get('sky_path'),
                              pwv=atm.get('pwv', 1.3), seeing_set=atm.get('seeing_set', 'average'))
@@ -251,7 +258,9 @@ def simulate_from_config(configfile, instrument_configfile=None, **overrides):
                                 transmission_file=spectrograph_cfg.get('transmission_file'),
                                 coupling_path=spectrograph_cfg.get('coupling_path'),
                                 inst_background_file=spectrograph_cfg.get('inst_background_file'),
-                                order_bounds_file=spectrograph_cfg.get('order_bounds_file'), **telescope)
+                                order_bounds_file=spectrograph_cfg.get('order_bounds_file'),
+                                vfn=bool(vfn.get('on', 0)), vfn_charge=int(vfn.get('charge', 1)),
+                                vfn_coupling_file=vfn.get('coupling_file'), **telescope)
 
     tracking_camera = None
     if track:
