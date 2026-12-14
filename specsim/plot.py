@@ -217,11 +217,12 @@ def plot_snr_orders(spectrograph,ao_system,filt,star,snrtype='res_element',mode=
 
 def plot_spec_background(spectrograph,star,filt,savepath=None,bands=YJHK):
 	"""
-	Plot the spectrograph's combined spectrograph+sky background vs.
+	Plot the spectrograph's instrument and sky backgrounds vs.
 	wavelength, to inspect the background photon rate the science
 	spectrum sits on top of across the spectrograph bandpass.
 
-	Plots spectrograph.sky_bg_ph [phot/s] vs. spectrograph.v [nm], with a
+	Plots spectrograph.inst_bg_ph (blue) and spectrograph.sky_bg_ph
+	(black) [phot/s] vs. spectrograph.v [nm], with a
 	dashed reference line at y=0.5, x-axis limited to 950-2450nm, y-axis
 	limited to (-0.001,0.6), and a secondary y-axis showing the y/J/H/K
 	filter bands as shaded regions with text labels.
@@ -229,7 +230,7 @@ def plot_spec_background(spectrograph,star,filt,savepath=None,bands=YJHK):
 	Parameters
 	----------
 	spectrograph : specsim.spectrograph.Spectrograph
-		already .load() and .observe(); uses .v, .sky_bg_ph
+		already .load() and .observe(); uses .v, .inst_bg_ph, .sky_bg_ph
 	star : specsim.star.Star
 		uses .params.teff/.mag
 	filt : specsim.bandpass.Bandpass
@@ -266,8 +267,8 @@ def plot_spec_background(spectrograph,star,filt,savepath=None,bands=YJHK):
 	axs[0].set_ylim(-0.001,0.6)
 	#axs[1].set_ylim(-0,20)
 	#axs[1].plot(star.v,spectrograph.sky_bg_ph,'m',alpha=0.5,zorder=100,label='Sky Background')
-	axs[0].plot(spectrograph.v,spectrograph.inst_bg_ph,'b',lw=2,alpha=0.7,zorder=100,label='Sky Background')
-	axs[0].plot(spectrograph.v,spectrograph.sky_bg_ph,'k',lw=2,alpha=0.7,zorder=100,label='Instrument Background')
+	axs[0].plot(spectrograph.v,spectrograph.inst_bg_ph,'b',lw=2,alpha=0.7,zorder=100,label='Instrument Background')
+	axs[0].plot(spectrograph.v,spectrograph.sky_bg_ph,'k',lw=2,alpha=0.7,zorder=100,label='Sky Background')
 	axs[0].set_xlabel('Wavelength [nm]')
 	axs[0].legend()
 	axs[0].set_ylabel('Background Flux \n(phot/s)')
@@ -956,7 +957,7 @@ class SimulatePlotsMixin:
                                snrtype=snrtype, mode=mode, savepath=savepath, bands=bands)
 
     def plot_spec_background(self, savepath=None, bands=YJHK):
-        "Stellar flux against the sky and instrument backgrounds on the science detector. Returns (fig, ax)."
+        "Instrument and sky backgrounds on the science detector vs. wavelength. Returns (fig, ax)."
         self.observe()
         return plot_spec_background(self.spectrograph, self.star, self.filt,
                                     savepath=savepath, bands=bands)
